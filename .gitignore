@@ -19,3 +19,4 @@ Thumbs.db
 
 # 测试产物
 .artifacts/
+.chk/

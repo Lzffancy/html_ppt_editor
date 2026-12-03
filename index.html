@@ -484,9 +484,179 @@
     });
   }
 
+  /* ---------- 序列化：基线比对 ----------
+     DOM 里混着两类改动：
+       a) 人改的（属性面板、拖动、改文字）
+       b) 演示稿自己的 JS 在运行时写上的（stage 缩放、active class、进度条宽度）
+     b 类绝不能被写回文件，否则一存盘就把那一刻的状态焊死。
+     做法：加载时留一份原始 HTML 的 DOM 树当基线，导出时按「结构路径」逐节点对比，
+     只保留基线里没有的属性；同时维护一份改动账本，区分「人改的」和「脚本改的」。 */
+
+  var baseDoc=null;      // 原始 HTML 解析出来的 documentElement（未被任何脚本碰过）
+  var editLog=[];        // [{path, kind:'style'|'class'|'text', prop, value}]
+
+  function setBaseline(html){
+    try{
+      var doc=new DOMParser().parseFromString(html,'text/html');
+      baseDoc=doc.documentElement;
+    }catch(e){ baseDoc=null; }
+  }
+
+  /* 结构路径：只按「同级同标签序号」编号，两棵树只要 tag 序列一致就能对齐。
+     html>body>div[1]>div[0]>h1[0] 这种形式。record 与 prune 必须用同一套算法。 */
+  function structPath(el){
+    var parts=[], n=el;
+    while(n && n.nodeType===1 && n!==document.documentElement){
+      var par=n.parentNode;
+      if(!par) break;
+      var ord=0;
+      for(var k=0;k<par.children.length;k++){
+        var c=par.children[k];
+        if(c===n) break;
+        if(c.nodeName===n.nodeName) ord++;
+      }
+      parts.unshift(n.nodeName.toLowerCase()+'['+ord+']');
+      n=par;
+    }
+    return parts.join('>');
+  }
+
+  function logEdit(el, kind, prop, value){
+    if(!el) return;
+    var path=structPath(el);
+    for(var i=editLog.length-1;i>=0;i--){
+      if(editLog[i].path===path && editLog[i].kind===kind && editLog[i].prop===(prop||'')){
+        editLog.splice(i,1); break;
+      }
+    }
+    editLog.push({path:path, kind:kind, prop:prop||'', value:value==null?'':String(value)});
+  }
+
+  function logHas(path, kind, prop){
+    for(var i=0;i<editLog.length;i++){
+      var e=editLog[i];
+      if(e.path===path && e.kind===kind && (prop===undefined || e.prop===prop)) return true;
+    }
+    return false;
+  }
+
+  function parseDecl(s){
+    var o={};
+    if(!s) return o;
+    String(s).split(';').forEach(function(part){
+      var i=part.indexOf(':');
+      if(i<0) return;
+      var k=part.slice(0,i).trim();
+      var v=part.slice(i+1).trim();
+      if(k) o[k]=v;
+    });
+    return o;
+  }
+
+  /* 递归对比两棵树。path 由父级传入，本节点只补自己那一段，
+     算法与 structPath 完全一致，否则账本查不上。
+     注意：html 这一层不带路径段（structPath 从 body 起算），否则两边对不齐。 */
+  var PRUNE_TRACE=null;   // 调试开关：设为 [] 可记录裁剪路径
+
+  function pruneTree(live, base, parentPath){
+    // 根节点（html）不占路径段：structPath 从 body 起算，两边必须一致
+    var isRoot = (live.nodeType===9) || live.nodeName==='HTML';
+    var lpath=parentPath||'';
+    if(!isRoot){
+      var ord=0;
+      if(live.parentNode && live.parentNode.children){
+        for(var s=0;s<live.parentNode.children.length;s++){
+          var sc=live.parentNode.children[s];
+          if(sc===live) break;
+          if(sc.nodeName===live.nodeName) ord++;
+        }
+      }
+      lpath=(parentPath?parentPath+'>':'')+live.nodeName.toLowerCase()+'['+ord+']';
+    }
+    if(PRUNE_TRACE && !isRoot && live.nodeName==='H1'){
+      PRUNE_TRACE.push({path:lpath, baseTag:base?base.nodeName:null,
+        liveStyle:live.getAttribute('style'), baseStyle:base?base.getAttribute('style'):null});
+    }
+
+    if(base && base.nodeName===live.nodeName){
+      var ls=live.getAttribute('style'), bst=base.getAttribute('style');
+      if(ls!=null){
+        var lp=parseDecl(ls), bp=parseDecl(bst);
+        var kept=[];
+        for(var prop in lp){
+          // 基线里没有这个属性 → 只有账本记过人改，才留下
+          if(!(prop in bp) && !logHas(lpath,'style',prop)) continue;
+          // 基线里已有但值变了 → 同样要看账本，否则是脚本改的
+          if((prop in bp) && bp[prop]!==lp[prop] && !logHas(lpath,'style',prop)) continue;
+          kept.push(prop+': '+lp[prop]);
+        }
+        if(kept.length) live.setAttribute('style',kept.join('; '));
+        else live.removeAttribute('style');
+      }
+
+      var lc=live.getAttribute('class'), bc=base.getAttribute('class');
+      if(lc!=null){
+        var lvArr=String(lc).split(/\s+/).filter(Boolean);
+        var bvArr=String(bc||'').split(/\s+/).filter(Boolean);
+        var keptC=lvArr.filter(function(c){
+          if(bvArr.indexOf(c)>=0) return true;
+          return logHas(lpath,'class');   // 运行时加的 class 一律丢掉
+        });
+        if(keptC.length) live.setAttribute('class',keptC.join(' '));
+        else live.removeAttribute('class');
+      }
+    }
+
+    // 递归子节点
+    var bKids={};
+    if(base){
+      for(var i=0;i<base.children.length;i++){
+        var bc2=base.children[i];
+        (bKids[bc2.nodeName]=bKids[bc2.nodeName]||[]).push(bc2);
+      }
+    }
+    var counters={};
+    for(var j=0;j<live.children.length;j++){
+      var lk=live.children[j];
+      var nm=lk.nodeName;
+      var ord=counters[nm]||0;
+      counters[nm]=ord+1;
+      var mate=(bKids[nm]||[])[ord]||null;
+      pruneTree(lk, mate, lpath);
+    }
+
+    // 文本节点：脚本会往空容器里填页码、讲稿，人没动过就必须还原。
+    // 不能只看"数量相等"——原文件里是空 div，脚本填字后数量从 0 变 1，得按位置对齐。
+    if(base && !logHas(lpath,'text')){
+      var bb=base.childNodes;
+      for(var t=0;t<bb.length;t++){
+        var bNode=bb[t];
+        if(bNode.nodeType!==3) continue;
+        var lNode=live.childNodes[t];
+        if(!lNode){
+          live.appendChild(document.importNode(bNode,true));
+        }else if(lNode.nodeType===3){
+          if(lNode.nodeValue!==bNode.nodeValue) lNode.nodeValue=bNode.nodeValue;
+        }else{
+          live.insertBefore(document.importNode(bNode,true), lNode);
+        }
+      }
+      // 基线里没有、运行时被塞进来的多余文本节点，删掉
+      var extra=[];
+      for(var e2=bb.length;e2<live.childNodes.length;e2++){
+        var n2=live.childNodes[e2];
+        if(n2.nodeType===3 && n2.nodeValue.trim()) extra.push(n2);
+      }
+      extra.forEach(function(n){ n.parentNode.removeChild(n); });
+    }
+  }
+
   function serialize(){
     var clone=document.documentElement.cloneNode(true);
     cleanupClone(clone);
+    // base 标签是编辑器临时插的，不属于原文件
+    clone.querySelectorAll('base').forEach(function(n){ n.remove(); });
+    if(baseDoc) pruneTree(clone, baseDoc, '');
     return '<!DOCTYPE html>\n'+clone.outerHTML;
   }
 
@@ -626,7 +796,11 @@
       var moved=drag.moved;
       var el=drag.el;
       drag=null;
-      if(moved){ snapshot(); post('changed',{}); select(el,true); post('selection',selectionInfo(el)); }
+      if(moved){
+        // 拖动是人的操作，必须记账，否则导出时会被当成脚本运行时样式裁掉
+        logEdit(el,'style','transform',el.style.transform||'');
+        snapshot(); post('changed',{}); select(el,true); post('selection',selectionInfo(el));
+      }
     }
   },true);
 
@@ -648,6 +822,7 @@
       el.removeEventListener('blur',onBlur);
       el.removeAttribute('contenteditable');
       el.classList.remove(EDIT_CLASS);
+      logEdit(el,'text','','__edited__');   // 记账：这个节点的内容是人改的
       snapshot(); post('changed',{}); post('selection',selectionInfo(el));
     });
     el.addEventListener('keydown',function onKey(ev){
@@ -673,7 +848,10 @@
       sel.style.transform='translate('+tx+'px, '+ty+'px)';
       post('live',{});
       clearTimeout(sel.__nudgeT);
-      sel.__nudgeT=setTimeout(function(){ snapshot(); post('changed',{}); post('selection',selectionInfo(sel)); },450);
+      sel.__nudgeT=setTimeout(function(){
+        logEdit(sel,'style','transform',sel.style.transform||'');
+        snapshot(); post('changed',{}); post('selection',selectionInfo(sel));
+      },450);
     }
     if((k==='Delete'||k==='Backspace') && !document.activeElement.isContentEditable){
       e.preventDefault(); removeSel();
@@ -773,8 +951,14 @@
     style:function(p){
       if(!sel) return false;
       var v=p.value;
-      if(v===''||v==null) sel.style.removeProperty(p.prop);
-      else sel.style.setProperty(p.prop,v);
+      if(v===''||v==null){
+        sel.style.removeProperty(p.prop);
+        // 记一笔空值：人是主动清掉的，导出时保留「没有这个属性」
+        logEdit(sel,'style',p.prop,'');
+      }else{
+        sel.style.setProperty(p.prop,v);
+        logEdit(sel,'style',p.prop,v);
+      }
       post('live',{});
       return true;
     },
@@ -786,6 +970,7 @@
       if(tn) tn.textContent=p.value;
       else if(sel.children.length===0) sel.textContent=p.value;
       else { var d=document.createElement('span'); d.textContent=p.value; sel.insertBefore(d,sel.firstChild); }
+      logEdit(sel,'text','','__edited__');
       post('live',{});
       return true;
     },
@@ -828,7 +1013,10 @@
       if(!sel) return false;
       var slide=slides[cur]||document.body;
       var sr=slide.getBoundingClientRect(), er=sel.getBoundingClientRect();
-      if(getComputedStyle(slide).position==='static') slide.style.position='relative';
+      if(getComputedStyle(slide).position==='static'){
+        slide.style.position='relative';
+        logEdit(slide,'style','position','relative');   // 父容器也被人改动了
+      }
       sel.style.position='absolute';
       sel.style.left=(er.left-sr.left)+'px';
       sel.style.top=(er.top-sr.top)+'px';
@@ -836,6 +1024,7 @@
       sel.style.height=er.height+'px';
       sel.style.margin='0';
       sel.style.transform='';
+      ['position','left','top','width','height','margin','transform'].forEach(function(k){ logEdit(sel,'style',k,sel.style.getPropertyValue(k)||''); });
       snapshot(); post('changed',{});
       return true;
     },
@@ -843,6 +1032,52 @@
     redo:function(){ return restore(idx+1); },
     history:function(){ return {idx:idx,len:timeline.length}; },
     commit:function(){ snapshot(); post('changed',{}); return true; },
+    tracePrune:function(){
+      PRUNE_TRACE=[];
+      var h=serialize();
+      var t=PRUNE_TRACE; PRUNE_TRACE=null;
+      return {trace:t, h1:(h.match(/<h1[^>]*>/)||['none'])[0]};
+    },
+    // 调试：看账本与基线是否对齐
+    dbg:function(){
+      var h=document.querySelector('h1');
+      var trace=[];
+      var clone=document.documentElement.cloneNode(true);
+      cleanupClone(clone);
+      clone.querySelectorAll('base').forEach(function(n){ n.remove(); });
+      if(baseDoc){
+        (function walk(live, base, pp){
+          var ord=0;
+          if(live.parentNode && live.parentNode.children){
+            for(var s=0;s<live.parentNode.children.length;s++){
+              var sc=live.parentNode.children[s];
+              if(sc===live) break;
+              if(sc.nodeName===live.nodeName) ord++;
+            }
+          }
+          var lp=(pp?pp+'>':'')+live.nodeName.toLowerCase()+'['+ord+']';
+          if(live.nodeName==='H1' || (live.nodeName==='SECTION' && trace.length<3)){
+            trace.push({path:lp, liveTag:live.nodeName, baseTag:base?base.nodeName:null,
+                        liveStyle:live.getAttribute('style'), baseStyle:base?base.getAttribute('style'):null});
+          }
+          var bk={};
+          if(base) for(var i=0;i<base.children.length;i++){ var b2=base.children[i]; (bk[b2.nodeName]=bk[b2.nodeName]||[]).push(b2); }
+          var cnt={};
+          for(var j=0;j<live.children.length;j++){
+            var lk=live.children[j], nm=lk.nodeName, o=cnt[nm]||0; cnt[nm]=o+1;
+            walk(lk, (bk[nm]||[])[o]||null, lp);
+          }
+        })(clone, baseDoc, '');
+      }
+      return {
+        hasBase: !!baseDoc,
+        baseCount: baseDoc ? baseDoc.querySelectorAll('*').length : -1,
+        liveCount: clone.querySelectorAll('*').length,
+        log: editLog.slice(0,8),
+        h1path: h ? structPath(h) : null,
+        trace: trace
+      };
+    },
     addText:function(){ return addEl('text'); },
     addRect:function(){ return addEl('rect'); },
     addImg:function(){ return addEl('img'); },
@@ -897,6 +1132,17 @@
     idx=0;
     post('ready',api.getState());
   }
+  // 父窗口在注入前会把原始 HTML 发过来，必须赶在演示稿自己的脚本污染 DOM 之前拿到基线
+  window.addEventListener('message',function(e){
+    var d=e.data;
+    if(d && d.__es && d.type==='cmd' && d.name==='baseline'){
+      setBaseline(d.payload.html);
+      // 基线到手后重算一次快照，后面的对比才有参照
+      timeline=[serialize()];
+      idx=0;
+      try{ parent.postMessage({__es:1,type:'res',id:d.id,ok:true,data:true},'*'); }catch(x){}
+    }
+  });
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',boot);
   else boot();
 })();
@@ -917,7 +1163,8 @@
     slides: [], cur: 0, size:{w:1280,h:720},
     selection: null, zoom: 1, fit: true,
     fileHandle: null, fileName: '未命名.html',
-    serverOk: false, baseHref: null
+    serverOk: false, baseHref: null,
+    rawHTML: null      // 原始 HTML 原文，给 agent 建基线用
   };
 
   // 文档代数：每次 iframe 换 DOM 就 +1，用来作废在途的防抖写入
@@ -946,7 +1193,12 @@
       return;
     }
     if(d.type === 'event'){
-      if(d.name === 'ready' || d.name === 'changed'){ refreshState(); }
+      if(d.name === 'ready'){
+        // agent 就绪后立刻送基线原文：这时演示稿脚本可能已经跑过，用文本重建才干净
+        if(state.rawHTML) rpc('baseline', {html: state.rawHTML}).catch(function(){});
+        refreshState();
+      }
+      if(d.name === 'changed'){ refreshState(); }
       if(d.name === 'selection'){ onSelection(d.data); }
       if(d.name === 'replaced'){ docGen++; }
       if(d.name === 'dirty'){ /* noop */ }
@@ -972,8 +1224,9 @@
 
   function loadHTML(html, name, baseHref){
     state.baseHref = baseHref || null;
+    state.rawHTML = html;              // 基线原文，agent 就绪后回传
     if(name) state.fileName = name;
-    wrap.style.visibility = 'hidden';   // 尺寸未知前先藏住，避免闪一下 1280 宽的空白
+    wrap.style.visibility = 'hidden';
     viewer.srcdoc = buildDoc(html);
   }
 

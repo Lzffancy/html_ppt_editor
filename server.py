@@ -36,6 +36,10 @@ LOGS_DIR = ROOT / "logs"
 HOST, PORT = "127.0.0.1", 8765
 DEFAULT_SIZE = (1280, 720)
 
+# 被编辑文件所在的目录，通过 /__deck/ 前缀对外提供
+# 这样无论文件在项目内还是项目外，同级的图片、_files 目录都能被浏览器加载
+ASSET_PREFIX = "/__deck/"
+
 
 # ---------------------------------------------------------------- 静态检查
 
@@ -323,9 +327,43 @@ class Handler(SimpleHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(n) if n else b""
 
+    # -- 静态资源：只从 deck 所在目录取，防止越权读盘
+    def _serve_asset(self, rel):
+        import mimetypes
+        from urllib.parse import unquote
+        base = DECK.parent.resolve()
+        # urlparse 不解码百分号，中文文件名必须先 unquote
+        target = (base / unquote(rel).lstrip("/")).resolve()
+        try:
+            target.relative_to(base)          # 挡住 ../
+        except ValueError:
+            return self._plain(403, "forbidden")
+        if not target.is_file():
+            return self._plain(404, "not found")
+        data = target.read_bytes()
+        ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "image/svg+xml"):
+            ctype += "; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _plain(self, code, msg):
+        body = msg.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     # -- GET
     def do_GET(self):
         path = urlparse(self.path).path
+        if path.startswith(ASSET_PREFIX):
+            return self._serve_asset(path[len(ASSET_PREFIX):])
         if path == "/api/health":
             return self._json({"ok": True, "deck": str(DECK), "exists": DECK.exists()})
         if path == "/api/doc":
@@ -335,7 +373,9 @@ class Handler(SimpleHTTPRequestHandler):
                 "ok": True,
                 "html": DECK.read_text(encoding="utf-8"),
                 "name": DECK.name,
-                "base": "/" + DECK.parent.relative_to(ROOT).as_posix() + "/",
+                # 统一走 /__deck/，文件在项目内外都一样
+                "base": ASSET_PREFIX,
+                "dir": str(DECK.parent),
             })
         if path == "/api/lint":
             if not DECK.exists():
