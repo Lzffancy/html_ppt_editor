@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 本地运行时产物
+logs/
+tasks/*
+!tasks/.gitkeep
+
+# 测试与调试
+.tmpcheck/
+*.log
+
+# 系统
+.DS_Store
+Thumbs.db
+
+# 测试产物
+.artifacts/
