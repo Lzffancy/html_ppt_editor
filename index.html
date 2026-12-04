@@ -1058,7 +1058,11 @@
       img.src='data:image/svg+xml;utf8,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#dbe4f0"/><text x="160" y="96" font-size="16" fill="#7b8798" text-anchor="middle">image</text></svg>');
       box.appendChild(img);
     }
-    if(getComputedStyle(slide).position==='static') slide.style.position='relative';
+    if(getComputedStyle(slide).position==='static'){
+      slide.style.position='relative';
+      // 必须记账：不然导出时这句会被当成运行时污染裁掉，绝对定位的元件会错位
+      logEdit(slide,'style','position','relative');
+    }
     slide.appendChild(box);
     snapshot(); post('changed',{});
     select(box);
