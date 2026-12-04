@@ -406,6 +406,32 @@ class Handler(SimpleHTTPRequestHandler):
             os.replace(tmp, DECK)
             return self._json({"ok": True, "path": str(DECK), "bytes": len(raw)})
 
+        if path == "/api/upload":
+            # 图片落到 deck 同级的 img/，HTML 里写相对路径；/__deck/ 映射会提供它
+            import base64
+            import uuid
+            try:
+                payload = json.loads(self._body().decode("utf-8"))
+                name = Path(payload.get("name") or "").name
+                ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+                if ext not in ("png", "jpg", "jpeg", "gif", "webp", "svg"):
+                    return self._json({"ok": False, "error": "只支持 png/jpg/gif/webp/svg"}, 400)
+                data_url = payload.get("data") or ""
+                if "," not in data_url:
+                    return self._json({"ok": False, "error": "图片数据格式不对"}, 400)
+                raw = base64.b64decode(data_url.split(",", 1)[1])
+                if len(raw) > 10 * 1024 * 1024:
+                    return self._json({"ok": False, "error": "图片超过 10MB"}, 400)
+                img_dir = DECK.parent / "img"
+                img_dir.mkdir(parents=True, exist_ok=True)
+                fname = "ppt-%s-%s.%s" % (
+                    datetime.now().strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex[:6], ext)
+                (img_dir / fname).write_bytes(raw)
+                return self._json({"ok": True, "url": "img/" + fname,
+                                   "path": str(img_dir / fname)})
+            except Exception as exc:
+                return self._json({"ok": False, "error": str(exc)}, 400)
+
         if path == "/api/task":
             try:
                 task = json.loads(self._body().decode("utf-8"))

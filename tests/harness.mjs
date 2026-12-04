@@ -1,7 +1,8 @@
 // 共享测试驱动：启动无头 Edge，通过 CDP 操作页面。
 // 不依赖 Playwright —— 只是 spawn 浏览器 + 用 Node 自带 WebSocket 讲 CDP 协议。
 import { spawn } from 'node:child_process';
-import { rmSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -17,8 +18,8 @@ const EDGE_CANDIDATES = [
 
 export async function launch({ port = 9333, size = '1600,1000' } = {}) {
   mkdirSync(ARTIFACTS, { recursive: true });
-  const profile = join(ARTIFACTS, 'profile-' + port);
-  rmSync(profile, { recursive: true, force: true });
+  // 每次用系统临时目录里的唯一目录：不复用旧 profile，也不需要删除动作
+  const profile = join(tmpdir(), 'es-cdp-' + port + '-' + Date.now());
   mkdirSync(profile, { recursive: true });
 
   const bin = EDGE_CANDIDATES.find(existsSync) || EDGE_CANDIDATES[0];

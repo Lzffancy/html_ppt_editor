@@ -39,6 +39,7 @@
   .btn.primary{background:var(--acc);border-color:var(--acc);color:#fff}
   .btn.primary:hover{background:var(--acc2)}
   .btn.ghost{background:transparent}
+  .hdrsel{background:var(--bg3);border:1px solid var(--line);border-radius:6px;color:var(--tx);font-size:12px;padding:5px 8px;cursor:pointer;max-width:108px}
   .btn.sm{padding:3px 7px;font-size:12px}
   .spacer{flex:1}
   .zoomwrap{display:flex;align-items:center;gap:2px;color:var(--tx2)}
@@ -167,6 +168,23 @@
     <button class="btn" id="btnSave">保存</button>
     <button class="btn ghost" id="btnExport">导出</button>
     <div class="sep"></div>
+    <button class="btn sm" id="btnAddText" title="插入文本框：单击放默认框，拖出矩形定尺寸">＋ 文本框</button>
+    <button class="btn sm" id="btnAddImage" title="插入图片：先选本地图片，再单击或拖出矩形">＋ 图片</button>
+    <button class="btn sm" id="btnPageBg" title="选中整页，改右侧背景色">页面背景</button>
+    <select class="hdrsel" id="shapeKind" title="选择要插入的形状">
+      <option value="rect">矩形</option>
+      <option value="roundrect">圆角矩形</option>
+      <option value="ellipse">椭圆</option>
+      <option value="triangle">三角形</option>
+      <option value="line">直线</option>
+      <option value="arrow-right">右箭头</option>
+      <option value="arrow-left">左箭头</option>
+      <option value="arrow-up">上箭头</option>
+      <option value="arrow-down">下箭头</option>
+      <option value="arrow-both">双向箭头</option>
+    </select>
+    <button class="btn sm" id="btnAddShape" title="插入形状：单击放默认尺寸，拖出矩形定尺寸">＋ 形状</button>
+    <div class="sep"></div>
     <button class="btn sm" id="btnUndo" title="Ctrl+Z">↶ 撤销</button>
     <button class="btn sm" id="btnRedo" title="Ctrl+Shift+Z">↷ 重做</button>
     <div class="sep"></div>
@@ -293,6 +311,19 @@
             </div>
             <div class="grid2">
               <div class="field">
+                <label>边框色</label>
+                <div class="colorfield">
+                  <input type="color" id="pBorderPick" value="#3b4fe0">
+                  <input type="text" id="pBorderColor" placeholder="inherit">
+                </div>
+              </div>
+              <div class="field">
+                <label>边框宽 px</label>
+                <input type="number" id="pBorderWidth" min="0" max="40">
+              </div>
+            </div>
+            <div class="grid2">
+              <div class="field">
                 <label>宽</label>
                 <input type="text" id="pW" placeholder="auto">
               </div>
@@ -366,6 +397,7 @@
 
 <div id="toast"></div>
 <input type="file" id="fileInput" accept=".html,.htm,text/html" class="hidden">
+<input type="file" id="imgInput" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" class="hidden">
 <input type="file" id="imgInput" accept="image/*" class="hidden">
 
 <!-- ============================================================
@@ -385,11 +417,13 @@
     '.'+SEL_CLASS+'{outline:2px solid #4f8cff !important;outline-offset:-2px;}'+
     '#'+SEL_CLASS+'-ov{position:fixed;z-index:2147483645;pointer-events:none;border:1px solid #4f8cff;background:rgba(79,140,255,.12);display:none;border-radius:2px}'+
     '#__es-tip{position:fixed;z-index:2147483647;pointer-events:none;display:none;background:#4f8cff;color:#fff;font:11px/1.7 ui-monospace,Consolas,monospace;padding:1px 6px;border-radius:3px;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'+
-    '.'+EDIT_CLASS+'{outline:2px dashed #ffb020 !important;outline-offset:1px;cursor:text}';
+    '.'+EDIT_CLASS+'{outline:2px dashed #ffb020 !important;outline-offset:1px;cursor:text}'+
+    '#__es-rubber{position:fixed;z-index:2147483646;pointer-events:none;border:1px dashed #4f8cff;background:rgba(79,140,255,.10);display:none}';
   document.head.appendChild(st);
 
   var ov=document.createElement('div'); ov.id=SEL_CLASS+'-ov'; document.body.appendChild(ov);
   var tip=document.createElement('div'); tip.id='__es-tip'; document.body.appendChild(tip);
+  var rubber=document.createElement('div'); rubber.id='__es-rubber'; document.body.appendChild(rubber);
 
   /* ---------- 状态 ---------- */
   var slides=[], cur=0, sel=null, entering=false;
@@ -472,7 +506,7 @@
 
   function cleanupClone(root){
     root.querySelectorAll('script#'+CSS.escape('__es-agent')).forEach(function(n){ n.remove(); });
-    root.querySelectorAll('#__es-style,#'+SEL_CLASS+'-ov,#__es-tip').forEach(function(n){ n.remove(); });
+    root.querySelectorAll('#__es-style,#'+SEL_CLASS+'-ov,#__es-tip,#__es-rubber').forEach(function(n){ n.remove(); });
     root.querySelectorAll('*').forEach(function(n){
       n.classList && [HIDE_CLASS,SEL_CLASS,EDIT_CLASS].forEach(function(c){ n.classList.remove(c); });
       if(n.hasAttribute && n.hasAttribute('contenteditable')) n.removeAttribute('contenteditable');
@@ -714,7 +748,8 @@
         color:cs.color, backgroundColor:cs.backgroundColor, fontSize:cs.fontSize,
         fontWeight:cs.fontWeight, textAlign:cs.textAlign, lineHeight:cs.lineHeight,
         padding:cs.padding, borderRadius:cs.borderRadius, opacity:cs.opacity,
-        position:cs.position, width:cs.width, height:cs.height
+        position:cs.position, width:cs.width, height:cs.height,
+        borderColor:cs.borderColor, borderWidth:cs.borderWidth
       }
     };
   }
@@ -760,9 +795,129 @@
 
   /* ---------- 交互 ---------- */
   var drag=null;
+  var mode='inspect', insertKind='', insertSrc='', shapeType='', pendingBox=null;
+
+  function slideRect(){ return (slides[cur]||document.body).getBoundingClientRect(); }
+
+  function showRubber(b){
+    var r=slideRect();
+    rubber.style.display='block';
+    rubber.style.left=(r.left+Math.min(b.sx,b.ex))+'px';
+    rubber.style.top=(r.top+Math.min(b.sy,b.ey))+'px';
+    rubber.style.width=Math.abs(b.ex-b.sx)+'px';
+    rubber.style.height=Math.abs(b.ey-b.sy)+'px';
+  }
+  function hideRubber(){ rubber.style.display='none'; }
+
+  function setMode(m,kind,src,shape){
+    mode=m; insertKind=kind||''; insertSrc=src||''; shapeType=shape||'';
+    pendingBox=null; drag=null; hideRubber();
+    ov.style.display='none'; tip.style.display='none';
+    document.body.style.cursor = (m==='insert') ? 'crosshair' : '';
+    post('mode',{mode:m,kind:insertKind,shape:shapeType});
+  }
+
+  var SHAPE_PARTS = {
+    'line':[['rect',{x:5,y:46,w:90,h:8}]],
+    'arrow-right':[['polygon','5,42 68,42 68,25 95,50 68,75 68,58 5,58']],
+    'arrow-left':[['polygon','95,42 32,42 32,25 5,50 32,75 32,58 95,58']],
+    'arrow-up':[['polygon','42,95 42,32 25,32 50,5 75,32 58,32 58,95']],
+    'arrow-down':[['polygon','42,5 42,68 25,68 50,95 75,68 58,68 58,5']],
+    'arrow-both':[['polygon','5,50 22,32 22,68'],
+                  ['rect',{x:22,y:42,w:56,h:16}],
+                  ['polygon','78,32 95,50 78,68']]
+  };
+
+  // 线和箭头用内嵌 SVG 的实心图元，颜色靠 currentColor 跟随容器 color；
+  // 不写 class、不写 data-es-*，保存时 cleanupClone 不会剥掉
+  function svgShape(type){
+    var ns='http://www.w3.org/2000/svg';
+    var svg=document.createElementNS(ns,'svg');
+    svg.setAttribute('viewBox','0 0 100 100');
+    svg.setAttribute('preserveAspectRatio','none');
+    svg.setAttribute('style','display:block;width:100%;height:100%');
+    (SHAPE_PARTS[type]||SHAPE_PARTS['arrow-right']).forEach(function(p){
+      var n=document.createElementNS(ns,p[0]);
+      if(p[0]==='polygon') n.setAttribute('points',p[1]);
+      else {
+        n.setAttribute('x',p[1].x); n.setAttribute('y',p[1].y);
+        n.setAttribute('width',p[1].w); n.setAttribute('height',p[1].h);
+      }
+      n.setAttribute('fill','currentColor');
+      svg.appendChild(n);
+    });
+    return svg;
+  }
+
+  function defaultShapeSize(t){
+    if(t==='arrow-up'||t==='arrow-down') return {w:80,h:260};
+    if(t==='line'||/^arrow-/.test(t)) return {w:260,h:80};
+    return {w:240,h:140};
+  }
+
+  function createBox(o){
+    var slide=slides[cur]; if(!slide) return null;
+    var sw=slide.offsetWidth||1280, sh=slide.offsetHeight||720;
+    var w=Math.max(40,Math.round(o.w)), h=Math.max(30,Math.round(o.h));
+    var x=Math.max(0,Math.min(Math.round(o.x),Math.max(0,sw-w)));
+    var y=Math.max(0,Math.min(Math.round(o.y),Math.max(0,sh-h)));
+    var box=document.createElement('div');
+    box.style.cssText='position:absolute;left:'+x+'px;top:'+y+'px;width:'+w+'px;height:'+h+'px;'+
+      'box-sizing:border-box;margin:0;padding:16px;overflow:hidden;'+
+      'font-size:28px;line-height:1.4;color:#16161a;'+
+      'border:1px dashed #8a93a6;background:rgba(255,255,255,.85);';
+    if(o.kind==='image'){
+      box.style.padding='0';
+      var img=document.createElement('img');
+      img.setAttribute('src',o.src||''); img.setAttribute('alt','');
+      img.style.cssText='display:block;width:100%;height:100%;object-fit:contain;';
+      box.appendChild(img);
+    }else if(o.kind==='shape'){
+      var t=o.shape||'rect';
+      box.style.cssText='position:absolute;left:'+x+'px;top:'+y+'px;width:'+w+'px;height:'+h+'px;'+
+        'box-sizing:border-box;margin:0;padding:0;overflow:hidden;color:#3B4FE0;';
+      if(t==='line'||/^arrow-/.test(t)){
+        box.appendChild(svgShape(t));
+      }else{
+        box.style.border='2px solid #3B4FE0';
+        box.style.background='rgba(59,79,224,.10)';
+        if(t==='roundrect') box.style.borderRadius='16px';
+        if(t==='ellipse') box.style.borderRadius='50%';
+        if(t==='triangle'){
+          box.style.border='0'; box.style.background='#3B4FE0';
+          box.style.clipPath='polygon(50% 0,100% 100%,0 100%)';
+        }else{
+          box.style.display='flex'; box.style.alignItems='center';
+          box.style.justifyContent='center'; box.style.textAlign='center';
+          box.style.fontSize='24px';
+          box.textContent='双击改文字';
+        }
+      }
+    }else{
+      box.textContent='双击改文字';
+    }
+    // 只能追加到末尾：pruneTree 按同级同标签序号对齐基线，插中间会让改动账本错位
+    slide.appendChild(box);
+    return box;
+  }
 
   document.addEventListener('mousemove',function(e){
-    if(drag){ onDragMove(e); return; }
+    if(mode==='insert'){
+      if(pendingBox){
+        var r=slideRect();
+        pendingBox.ex=e.clientX-r.left; pendingBox.ey=e.clientY-r.top;
+        showRubber(pendingBox);
+      }
+      return;
+    }
+    if(drag){
+      var dx=e.clientX-drag.sx, dy=e.clientY-drag.sy;
+      if(!drag.started && Math.abs(dx)<4 && Math.abs(dy)<4) return;
+      drag.started=true;
+      drag.el.style.transform='translate('+(drag.tx+dx)+'px, '+(drag.ty+dy)+'px)';
+      post('live',{});
+      return;
+    }
     if(!inspect) { ov.style.display='none'; tip.style.display='none'; return; }
     var el=hitTest(e.clientX,e.clientY);
     if(el!==lastHover){ lastHover=el; paintHover(el); }
@@ -770,34 +925,50 @@
 
   document.addEventListener('mousedown',function(e){
     if(!inspect) return;
+    if(mode==='insert'){
+      var r=slideRect();
+      pendingBox={sx:e.clientX-r.left,sy:e.clientY-r.top,ex:e.clientX-r.left,ey:e.clientY-r.top};
+      e.preventDefault(); showRubber(pendingBox); return;
+    }
+    // 文字编辑态把鼠标交还给 contenteditable，拖选文字不应移动元素
+    if(sel && sel.isContentEditable) return;
     var el=hitTest(e.clientX,e.clientY);
     if(!el) return;
-    if(!el.isContentEditable){
-      select(el);
-    }
-    // 选中元素上拖动 = 位移
+    if(!el.isContentEditable){ select(el); }
     if(sel && (sel===el || sel.contains(el))){
       e.preventDefault();
-      drag={el:sel, sx:e.clientX, sy:e.clientY, tx:0, ty:0};
+      drag={el:sel, sx:e.clientX, sy:e.clientY, tx:0, ty:0, started:false};
       var m=/translate\(\s*(-?[\d.]+)px\s*,\s*(-?[\d.]+)px\s*\)/.exec(sel.style.transform||'');
       if(m){ drag.tx=parseFloat(m[1]); drag.ty=parseFloat(m[2]); }
     }
   },true);
 
-  function onDragMove(e){
-    var dx=e.clientX-drag.sx, dy=e.clientY-drag.sy;
-    if(Math.abs(dx)>2||Math.abs(dy)>2) drag.moved=true;
-    drag.el.style.transform='translate('+(drag.tx+dx)+'px, '+(drag.ty+dy)+'px)';
-    post('live',{});
-  }
-
   document.addEventListener('mouseup',function(e){
+    if(mode==='insert' && pendingBox){
+      var b=pendingBox; pendingBox=null; hideRubber();
+      var w=Math.abs(b.ex-b.sx), h=Math.abs(b.ey-b.sy);
+      var isClick=(w<4 && h<4);
+      var x=isClick? b.sx : Math.min(b.sx,b.ex);
+      var y=isClick? b.sy : Math.min(b.sy,b.ey);
+      if(isClick){
+        var d = insertKind==='shape' ? defaultShapeSize(shapeType)
+              : (insertKind==='image' ? {w:320,h:220} : {w:320,h:120});
+        w=d.w; h=d.h;
+      }
+      var created=createBox({x:x,y:y,w:w,h:h,kind:insertKind,src:insertSrc,shape:shapeType});
+      setMode('inspect','','','');
+      if(created){
+        snapshot(); post('changed',{});
+        select(created); post('selection',selectionInfo(created));
+      }
+      return;
+    }
     if(drag){
-      var moved=drag.moved;
+      var moved=drag.started;
       var el=drag.el;
       drag=null;
       if(moved){
-        // 拖动是人的操作，必须记账，否则导出时会被当成脚本运行时样式裁掉
+        // 拖动是人的操作，必须记账，否则保存时会被当成脚本运行时样式裁掉
         logEdit(el,'style','transform',el.style.transform||'');
         snapshot(); post('changed',{}); select(el,true); post('selection',selectionInfo(el));
       }
@@ -805,7 +976,7 @@
   },true);
 
   document.addEventListener('dblclick',function(e){
-    if(!inspect) return;
+    if(!inspect || mode==='insert') return;
     var el=hitTest(e.clientX,e.clientY);
     if(!el || el===document.body) return;
     if(el.children.length>0 && !/^(H1|H2|H3|H4|H5|P|SPAN|LI|TD|TH|DIV|A|BUTTON|LABEL)$/.test(el.tagName)) return;
@@ -834,7 +1005,11 @@
   document.addEventListener('keydown',function(e){
     if(sel && sel.isContentEditable) return;
     var k=e.key;
-    if(k==='Escape'){ select(null); return; }
+    if(k==='Escape'){
+      if(mode==='insert') setMode('inspect','','','');
+      else select(null);
+      return;
+    }
     if(!sel) return;
     var step=e.shiftKey?10:1;
     if(k==='ArrowLeft'||k==='ArrowRight'||k==='ArrowUp'||k==='ArrowDown'){
@@ -1031,6 +1206,12 @@
     undo:function(){ return restore(idx-1); },
     redo:function(){ return restore(idx+1); },
     history:function(){ return {idx:idx,len:timeline.length}; },
+    setMode:function(p){ setMode(p.mode||'inspect',p.kind||'',p.src||'',p.shape||''); return {mode:mode,kind:insertKind,shape:shapeType}; },
+    getMode:function(){ return {mode:mode,kind:insertKind,shape:shapeType}; },
+    pageBg:function(){
+      var s=slides[cur]; if(!s) return false;
+      select(s); return selectionInfo(s);
+    },
     commit:function(){ snapshot(); post('changed',{}); return true; },
     tracePrune:function(){
       PRUNE_TRACE=[];
@@ -1201,6 +1382,7 @@
       if(d.name === 'changed'){ refreshState(); }
       if(d.name === 'selection'){ onSelection(d.data); }
       if(d.name === 'replaced'){ docGen++; }
+      if(d.name === 'mode'){ syncModeUI(d.data && d.data.mode); }
       if(d.name === 'dirty'){ /* noop */ }
     }
   });
@@ -1302,9 +1484,15 @@
     setIfIdle('pPadding', info.styles.padding === '0px' ? '' : info.styles.padding);
     setIfIdle('pRadius', info.styles.borderRadius === '0px' ? '' : info.styles.borderRadius);
     setIfIdle('pOpacity', info.styles.opacity);
+    setIfIdle('pW', info.styles.width || '');
+    setIfIdle('pH', info.styles.height || '');
     setIfIdle('pPos', info.styles.position === 'static' ? '' : info.styles.position);
+    setIfIdle('pBorderWidth', String(parseFloat(info.styles.borderWidth) || ''));
+    setIfIdle('pBorderColor', rgbToHex(info.styles.borderColor));
     setIfIdle('pImg', info.imgSrc || '');
 
+    var hbc = rgbToHex(info.styles.borderColor);
+    if(/^#[0-9a-f]{6}$/i.test(hbc)) $('pBorderPick').value = hbc;
     var hx = rgbToHex(info.styles.color);
     if(/^#[0-9a-f]{6}$/i.test(hx)) $('pColorPick').value = hx;
     var hb = rgbToHex(info.styles.backgroundColor);
@@ -1377,9 +1565,39 @@
   bindStyle('pOpacity','opacity');
   bindStyle('pW','width');
   bindStyle('pH','height');
+  bindStyle('pBorderColor','border-color');
+  bindStyle('pBorderWidth','border-width', function(v){ return v? v+'px':''; });
+
+  /* 滚轮调数值：悬停在输入框上滚动即改，Shift 加速；沿用 bindStyle 的 rpc 链路 */
+  function bindWheel(id, fallback, pxStep, numStep, ratio){
+    var el = $(id);
+    el.addEventListener('wheel', function(e){
+      e.preventDefault(); e.stopPropagation();
+      var raw = String(el.value || '').trim();
+      var basis = raw;
+      if(!basis && state.selection && state.selection.styles)
+        basis = String(state.selection.styles[fallback] || '');
+      var v = parseFloat(basis);
+      if(!isFinite(v)) v = 0;
+      var px = /px\s*$/i.test(basis);
+      v += (e.deltaY < 0 ? 1 : -1) * (px ? pxStep : numStep) * (e.shiftKey ? 10 : 1);
+      v = Math.max(0, Math.round(v * 100) / 100);
+      if(ratio) v = Math.min(1, v);
+      el.value = px ? v + 'px' : String(v);
+      el.dispatchEvent(new Event('input', {bubbles:true}));
+    }, {passive:false});
+  }
+  bindWheel('pFontSize','fontSize',2,2,false);
+  bindWheel('pW','width',2,2,false);
+  bindWheel('pH','height',2,2,false);
+  bindWheel('pRadius','borderRadius',2,2,false);
+  bindWheel('pLineHeight','lineHeight',2,0.05,false);
+  bindWheel('pOpacity','opacity',1,0.05,true);
+  bindWheel('pBorderWidth','borderWidth',1,1,false);
 
   $('pColorPick').addEventListener('input', function(){ $('pColor').value = this.value; rpc('style',{prop:'color',value:this.value}).then(commitSoon); });
   $('pBgPick').addEventListener('input', function(){ $('pBg').value = this.value; rpc('style',{prop:'background-color',value:this.value}).then(commitSoon); });
+  $('pBorderPick').addEventListener('input', function(){ $('pBorderColor').value = this.value; rpc('style',{prop:'border-color',value:this.value}).then(commitSoon); });
 
   $('pText').addEventListener('input', debounce(function(){
     rpc('text', {value:this.value}).then(commitSoon);
@@ -1479,6 +1697,67 @@
   $('btnZoomOut').onclick = function(){ state.fit=false; state.zoom=Math.max(0.2, state.zoom-0.1); applyZoom(); };
   $('btnZoomFit').onclick = function(){ state.fit=true; applyZoom(); };
 
+  /* ---------------- 插入模式：文本框 / 图片 / 页面背景 ---------------- */
+  var uiKind = '';
+  function clearInsertButtons(){
+    $('btnAddText').classList.remove('primary');
+    $('btnAddImage').classList.remove('primary');
+    $('btnAddShape').classList.remove('primary');
+  }
+  function syncModeUI(m){
+    if(m === 'insert') return;
+    uiKind = '';
+    clearInsertButtons();
+  }
+  function exitInsert(){
+    uiKind = '';
+    rpc('setMode',{mode:'inspect',kind:'',src:'',shape:''}).catch(function(){});
+    clearInsertButtons();
+  }
+  function enterInsert(kind, src, shape){
+    uiKind = kind;
+    rpc('setMode',{mode:'insert',kind:kind,src:src||'',shape:shape||''}).then(function(){
+      clearInsertButtons();
+      if(kind==='text') $('btnAddText').classList.add('primary');
+      if(kind==='image') $('btnAddImage').classList.add('primary');
+      if(kind==='shape') $('btnAddShape').classList.add('primary');
+      toast(kind==='text' ? '单击放默认文本框，或拖出矩形；Esc 退出'
+          : kind==='image' ? '单击放默认图片框，或拖出矩形；Esc 退出'
+          : '单击放默认形状，或拖出矩形；Esc 退出');
+    }).catch(function(e){ toast('进入插入模式失败：'+e.message); });
+  }
+  $('btnAddText').onclick = function(){
+    if(uiKind === 'text') exitInsert(); else enterInsert('text','','');
+  };
+  $('btnAddShape').onclick = function(){
+    if(uiKind === 'shape') exitInsert();
+    else enterInsert('shape','', $('shapeKind').value);
+  };
+  $('btnAddImage').onclick = function(){ $('imgInput').click(); };
+  $('imgInput').onchange = async function(){
+    var f = this.files && this.files[0]; this.value = '';
+    if(!f) return;
+    try{
+      var data = await new Promise(function(res, rej){
+        var r = new FileReader();
+        r.onload = function(){ res(r.result); };
+        r.onerror = rej;
+        r.readAsDataURL(f);
+      });
+      var j = await fetch('/api/upload', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({name:f.name, data:data})
+      }).then(function(r){ return r.json(); });
+      if(!j.ok){ toast('图片上传失败：'+j.error); return; }
+      enterInsert('image', j.url);
+    }catch(err){ toast('图片读取失败：'+err.message); }
+  };
+  $('btnPageBg').onclick = function(){
+    rpc('pageBg').then(function(info){
+      if(info) onSelection(info);
+      toast('已选中整页，改右侧「背景色」即可');
+    }).catch(function(e){ toast('选中整页失败：'+e.message); });
+  };
   $('btnAddSlide').onclick = function(){ rpc('newSlide').then(refreshState); };
 
   document.querySelectorAll('.tab').forEach(function(t){
@@ -1604,6 +1883,7 @@
 
   /* ---------------- 快捷键 ---------------- */
   window.addEventListener('keydown', function(e){
+    if(e.key === 'Escape' && uiKind){ exitInsert(); }
     var mod = e.ctrlKey || e.metaKey;
     if(mod && e.key.toLowerCase()==='s'){ e.preventDefault(); $('btnSave').click(); }
     if(mod && e.key.toLowerCase()==='o'){ e.preventDefault(); $('btnOpen').click(); }
