@@ -414,6 +414,10 @@
   st.id='__es-style';
   st.textContent=
     '.'+HIDE_CLASS+'{display:none !important}'+
+    // 有些 PPT 自带 .slide{opacity:0;visibility:hidden}+.active 的翻页 CSS，
+    // 编辑器只切 __es-hide，不带 active 的页会被原 CSS 继续藏住。
+    // 这里强制所有页可见，显隐权完全交给 __es-hide。
+    '[data-es-slide]{visibility:visible !important;opacity:1 !important}'+
     '.'+SEL_CLASS+'{outline:2px solid #4f8cff !important;outline-offset:-2px;}'+
     '#'+SEL_CLASS+'-ov{position:fixed;z-index:2147483645;pointer-events:none;border:1px solid #4f8cff;background:rgba(79,140,255,.12);display:none;border-radius:2px}'+
     '#__es-tip{position:fixed;z-index:2147483647;pointer-events:none;display:none;background:#4f8cff;color:#fff;font:11px/1.7 ui-monospace,Consolas,monospace;padding:1px 6px;border-radius:3px;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'+

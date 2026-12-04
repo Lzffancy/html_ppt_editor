@@ -2,19 +2,21 @@
 //   1) 人的改动写进去了
 //   2) 没有把演示稿 JS 的运行时状态写进文件
 // 用法：node tests/external.mjs <html 路径>
+// 可选 PPT_PORT=xxxx 指定服务端口（默认 8765），便于对副本起独立服务验证
 import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync } from 'node:fs';
 import { basename, join, dirname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { launch, report, ARTIFACTS } from './harness.mjs';
 
 const target = process.argv[2];
+const PPT_PORT = process.env.PPT_PORT || '8765';
 if (!target || !existsSync(target)) {
-  console.error('用法: node tests/external.mjs <html 路径>');
+  console.error('用法: node tests/external.mjs <html 路径>  （可选 PPT_PORT=xxxx 指定服务端口）');
   process.exit(2);
 }
 
 // 服务必须指向这个文件，否则保存会写到别的地方去
-const health = await (await fetch('http://127.0.0.1:8765/api/health')).json();
+const health = await (await fetch(`http://127.0.0.1:${PPT_PORT}/api/health`)).json();
 const served = (health.deck || '').replace(/\\/g, '/');
 if (!served.endsWith(basename(target))) {
   console.error(`服务当前编辑的是 ${health.deck}`);
@@ -33,7 +35,7 @@ const results = [];
 const check = (n, ok, x = '') => results.push({ name: n, ok: !!ok, extra: String(x) });
 
 const page = await launch({ port: 9380 });
-await page.goto('http://127.0.0.1:8765/', 4200);
+await page.goto(`http://127.0.0.1:${PPT_PORT}/`, 4200);
 
 const pages = await page.ev(`document.querySelectorAll('.sitem').length`);
 check('识别出幻灯片', pages > 0, pages + ' 页');
